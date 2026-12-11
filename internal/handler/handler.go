@@ -14,6 +14,7 @@ import (
 
 	"furniture-auth-api/internal/redirecturi"
 	"furniture-auth-api/internal/service"
+	"furniture-auth-api/internal/token"
 )
 
 const (
@@ -39,6 +40,8 @@ type AuthService interface {
 type Options struct {
 	FrontendURL               string
 	RedirectURIAllowedOrigins []string
+	OIDCIssuer                string
+	JWKSet                    token.JWKSet
 	CookieSecure              bool
 	RefreshTokenTTL           int // seconds
 }
@@ -57,11 +60,35 @@ func New(svc AuthService, opt Options, log *slog.Logger) *Handler {
 // Routes returns the HTTP mux shared by all runtimes.
 func (h *Handler) Routes() http.Handler {
 	mux := http.NewServeMux()
+	mux.HandleFunc("GET /.well-known/openid-configuration", h.openIDConfiguration)
+	mux.HandleFunc("GET /.well-known/jwks.json", h.jwks)
 	mux.HandleFunc("GET /oauth/google/login", h.googleLogin)
 	mux.HandleFunc("GET /oauth/google/callback", h.googleCallback)
 	mux.HandleFunc("POST /oauth/token", h.createAccessToken)
 	mux.HandleFunc("POST /oauth/logout", h.logout)
 	return h.cors(mux)
+}
+
+func (h *Handler) openIDConfiguration(w http.ResponseWriter, r *http.Request) {
+	h.writeJSON(w, r, struct {
+		Issuer  string `json:"issuer"`
+		JWKSURI string `json:"jwks_uri"`
+	}{
+		Issuer:  h.opt.OIDCIssuer,
+		JWKSURI: h.opt.OIDCIssuer + "/.well-known/jwks.json",
+	})
+}
+
+func (h *Handler) jwks(w http.ResponseWriter, r *http.Request) {
+	h.writeJSON(w, r, h.opt.JWKSet)
+}
+
+func (h *Handler) writeJSON(w http.ResponseWriter, r *http.Request, payload any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "public, max-age=300")
+	if err := json.NewEncoder(w).Encode(payload); err != nil {
+		h.log.ErrorContext(r.Context(), "write OpenID response", "error", err)
+	}
 }
 
 func (h *Handler) cors(next http.Handler) http.Handler {

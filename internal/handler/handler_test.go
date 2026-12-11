@@ -9,11 +9,13 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
 
 	"furniture-auth-api/internal/service"
+	"furniture-auth-api/internal/token"
 )
 
 type fakeSvc struct {
@@ -55,9 +57,58 @@ func newHandlerWithLog(s *fakeSvc, log *slog.Logger) http.Handler {
 	return New(s, Options{
 		FrontendURL:               "https://app.example/",
 		RedirectURIAllowedOrigins: []string{"https://app.example", "https://other.example"},
-		CookieSecure:              true,
-		RefreshTokenTTL:           3600,
+		OIDCIssuer:                "https://api.auth.abc.com",
+		JWKSet: token.JWKSet{Keys: []token.JWK{{
+			KeyType:   "EC",
+			Curve:     "P-256",
+			Algorithm: "ES256",
+			Use:       "sig",
+			KeyID:     token.KeyID,
+			X:         "x-coordinate",
+			Y:         "y-coordinate",
+		}}},
+		CookieSecure:    true,
+		RefreshTokenTTL: 3600,
 	}, log).Routes()
+}
+
+func TestOpenIDConfiguration(t *testing.T) {
+	rec := callback(newHandler(&fakeSvc{}), "/.well-known/openid-configuration")
+	var body struct {
+		Issuer  string `json:"issuer"`
+		JWKSURI string `json:"jwks_uri"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if rec.Code != http.StatusOK ||
+		rec.Header().Get("Content-Type") != "application/json" ||
+		body.Issuer != "https://api.auth.abc.com" ||
+		body.JWKSURI != "https://api.auth.abc.com/.well-known/jwks.json" {
+		t.Fatalf("code=%d headers=%v body=%+v", rec.Code, rec.Header(), body)
+	}
+}
+
+func TestJWKSResponse(t *testing.T) {
+	rec := callback(newHandler(&fakeSvc{}), "/.well-known/jwks.json")
+	var body token.JWKSet
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	want := token.JWKSet{Keys: []token.JWK{{
+		KeyType:   "EC",
+		Curve:     "P-256",
+		Algorithm: "ES256",
+		Use:       "sig",
+		KeyID:     token.KeyID,
+		X:         "x-coordinate",
+		Y:         "y-coordinate",
+	}}}
+	if rec.Code != http.StatusOK ||
+		rec.Header().Get("Content-Type") != "application/json" ||
+		!reflect.DeepEqual(body, want) {
+		t.Fatalf("code=%d headers=%v body=%+v", rec.Code, rec.Header(), body)
+	}
 }
 
 func callback(h http.Handler, target string, cookies ...*http.Cookie) *httptest.ResponseRecorder {

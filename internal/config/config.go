@@ -4,6 +4,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"net/url"
 	"sort"
 	"strconv"
 	"strings"
@@ -33,6 +34,7 @@ type Config struct {
 	GoogleClientSecret               string
 	GoogleRedirectURL                string
 	FrontendURL                      string
+	OIDCIssuer                       string
 	RedirectURIAllowedOrigins        []string
 	TokenSecretManagerEnabled        bool
 	TokenSecretSecretID              string
@@ -56,6 +58,7 @@ func Load(getenv func(string) string) (Config, error) {
 		GoogleClientSecret:  getenv("GOOGLE_CLIENT_SECRET"),
 		GoogleRedirectURL:   getenv("GOOGLE_REDIRECT_URL"),
 		FrontendURL:         getenv("FRONTEND_URL"),
+		OIDCIssuer:          getenv("OIDC_ISSUER"),
 		TokenSecretSecretID: getenv("TOKEN_SECRET_SECRET_ID"),
 		TokenSecret:         []byte(getenv("TOKEN_SECRET")),
 		CookieSecure:        true,
@@ -113,6 +116,7 @@ func Load(getenv func(string) string) (Config, error) {
 	for name, v := range map[string]string{
 		"GOOGLE_REDIRECT_URL": c.GoogleRedirectURL,
 		"FRONTEND_URL":        c.FrontendURL,
+		"OIDC_ISSUER":         c.OIDCIssuer,
 		"PG_HOST":             c.PGHost,
 		"PG_PORT":             portText,
 		"PG_DATABASE":         c.PGDatabase,
@@ -149,6 +153,11 @@ func Load(getenv func(string) string) (Config, error) {
 		return Config{}, fmt.Errorf("missing or invalid configuration: %s", strings.Join(missing, ", "))
 	}
 
+	c.OIDCIssuer, err = validateIssuer(c.OIDCIssuer)
+	if err != nil {
+		return Config{}, fmt.Errorf("invalid OIDC_ISSUER: %w", err)
+	}
+
 	frontendOrigin, err := redirecturi.Origin(c.FrontendURL)
 	if err != nil {
 		return Config{}, fmt.Errorf("invalid FRONTEND_URL: %w", err)
@@ -178,6 +187,23 @@ func Load(getenv func(string) string) (Config, error) {
 	c.RedirectURIAllowedOrigins = origins
 
 	return c, nil
+}
+
+func validateIssuer(value string) (string, error) {
+	parsed, err := url.Parse(value)
+	if err != nil {
+		return "", err
+	}
+	if (parsed.Scheme != "http" && parsed.Scheme != "https") ||
+		parsed.Host == "" ||
+		parsed.User != nil ||
+		(parsed.Path != "" && parsed.Path != "/") ||
+		parsed.RawQuery != "" ||
+		parsed.ForceQuery ||
+		strings.Contains(value, "#") {
+		return "", errors.New("want an HTTP(S) origin without credentials, path, query, or fragment")
+	}
+	return strings.TrimSuffix(value, "/"), nil
 }
 
 func parseBool(getenv func(string) string, name string) (bool, error) {

@@ -5,7 +5,9 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/pem"
+	"math/big"
 	"testing"
 	"time"
 
@@ -24,6 +26,7 @@ func TestIssueRefreshAndAccessTokensHaveSeparateAudiences(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	assertJWTMetadata(t, refresh, "refresh")
 	if parsedUser, expiresAt, err := issuer.ParseRefreshToken(refresh); err != nil || parsedUser.ID != user.ID || parsedUser.Email != user.Email || parsedUser.Role != user.Role || !expiresAt.Equal(now.Add(time.Hour)) {
 		t.Fatalf("ParseRefreshToken() = %+v, %v, %v", parsedUser, expiresAt, err)
 	}
@@ -32,6 +35,7 @@ func TestIssueRefreshAndAccessTokensHaveSeparateAudiences(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	assertJWTMetadata(t, access, "access")
 	if ttl != 15*time.Minute {
 		t.Fatalf("access token lifetime = %s, want 15m", ttl)
 	}
@@ -42,12 +46,35 @@ func TestIssueRefreshAndAccessTokensHaveSeparateAudiences(t *testing.T) {
 	var accessClaims claims
 	_, err = jwt.ParseWithClaims(access, &accessClaims, func(*jwt.Token) (any, error) {
 		return issuer.publicKey, nil
-	}, jwt.WithValidMethods([]string{"ES256"}), jwt.WithAudience("access"), jwt.WithTimeFunc(func() time.Time { return now }))
+	}, jwt.WithValidMethods([]string{"ES256"}), jwt.WithIssuer(issuer.issuer), jwt.WithAudience("access"), jwt.WithTimeFunc(func() time.Time { return now }))
 	if err != nil {
 		t.Fatalf("parse access token: %v", err)
 	}
 	if accessClaims.Subject != user.ID || accessClaims.Email != user.Email || accessClaims.Role != user.Role || !accessClaims.ExpiresAt.Time.Equal(now.Add(15*time.Minute)) {
 		t.Fatalf("unexpected access claims: %+v", accessClaims)
+	}
+}
+
+func TestPublicJWKSMatchesSigningKey(t *testing.T) {
+	issuer := newTestIssuer(t, time.Hour)
+	jwks := issuer.PublicJWKS()
+	if len(jwks.Keys) != 1 {
+		t.Fatalf("got %d JWKs, want 1", len(jwks.Keys))
+	}
+	key := jwks.Keys[0]
+	if key.KeyType != "EC" || key.Curve != "P-256" || key.Algorithm != "ES256" || key.Use != "sig" || key.KeyID != KeyID {
+		t.Fatalf("unexpected JWK metadata: %+v", key)
+	}
+	x, err := base64.RawURLEncoding.DecodeString(key.X)
+	if err != nil {
+		t.Fatalf("decode JWK x: %v", err)
+	}
+	y, err := base64.RawURLEncoding.DecodeString(key.Y)
+	if err != nil {
+		t.Fatalf("decode JWK y: %v", err)
+	}
+	if len(x) != 32 || len(y) != 32 || new(big.Int).SetBytes(x).Cmp(issuer.publicKey.X) != 0 || new(big.Int).SetBytes(y).Cmp(issuer.publicKey.Y) != 0 {
+		t.Fatal("JWK coordinates do not match the signing public key")
 	}
 }
 
@@ -67,6 +94,27 @@ func TestParseRefreshTokenRejectsMissingSubject(t *testing.T) {
 	}
 	if _, _, err := issuer.ParseRefreshToken(token); err == nil {
 		t.Fatal("ParseRefreshToken accepted a token without a subject")
+	}
+}
+
+func TestParseRefreshTokenRejectsWrongIssuer(t *testing.T) {
+	issuer := newTestIssuer(t, time.Hour)
+	signed, err := jwt.NewWithClaims(jwt.SigningMethodES256, claims{
+		Email: "user@example.com",
+		Role:  domain.RoleUser,
+		RegisteredClaims: jwt.RegisteredClaims{
+			Issuer:    "https://wrong.example",
+			Subject:   "user-1",
+			IssuedAt:  jwt.NewNumericDate(time.Now()),
+			ExpiresAt: jwt.NewNumericDate(time.Now().Add(time.Hour)),
+			Audience:  jwt.ClaimStrings{"refresh"},
+		},
+	}).SignedString(issuer.privateKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := issuer.ParseRefreshToken(signed); err == nil {
+		t.Fatal("ParseRefreshToken accepted a token with the wrong issuer")
 	}
 }
 
@@ -176,5 +224,22 @@ func newTestIssuer(t *testing.T, ttl time.Duration) *Issuer {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return NewIssuer(privateKey, ttl)
+	return NewIssuer(privateKey, ttl, "https://api.auth.abc.com")
+}
+
+func assertJWTMetadata(t *testing.T, signed string, audience string) {
+	t.Helper()
+	var parsedClaims claims
+	parsed, _, err := jwt.NewParser().ParseUnverified(signed, &parsedClaims)
+	if err != nil {
+		t.Fatalf("parse JWT metadata: %v", err)
+	}
+	if parsed.Header["alg"] != "ES256" || parsed.Header["kid"] != KeyID {
+		t.Fatalf("unexpected JWT header: %v", parsed.Header)
+	}
+	if parsedClaims.Issuer != "https://api.auth.abc.com" ||
+		len(parsedClaims.Audience) != 1 ||
+		parsedClaims.Audience[0] != audience {
+		t.Fatalf("unexpected JWT claims: %+v", parsedClaims.RegisteredClaims)
+	}
 }

@@ -11,8 +11,9 @@ func valid() map[string]string {
 	return map[string]string{
 		"APP_RUNTIME": "local", "GOOGLE_CLIENT_ID": "id", "GOOGLE_CLIENT_SECRET": "s",
 		"GOOGLE_REDIRECT_URL": "http://localhost:8080/oauth/google/callback",
-		"FRONTEND_URL":        "http://localhost:3000", "TOKEN_SECRET": strings.Repeat("x", 32),
-		"PG_HOST": "db.example", "PG_PORT": "5432", "PG_DATABASE": "auth",
+		"FRONTEND_URL":        "http://localhost:3000", "OIDC_ISSUER": "https://api.auth.abc.com",
+		"TOKEN_SECRET": strings.Repeat("x", 32),
+		"PG_HOST":      "db.example", "PG_PORT": "5432", "PG_DATABASE": "auth",
 		"PG_SCHEMA": "auth", "PG_USER": "auth_api", "AWS_REGION": "us-east-1",
 	}
 }
@@ -28,9 +29,47 @@ func TestRuntimeSelection(t *testing.T) {
 	for _, rt := range []string{"local", "lambda"} {
 		m := valid()
 		m["APP_RUNTIME"] = rt
-		if c, err := Load(env(m)); err != nil || c.Runtime != rt || !c.CookieSecure || c.PGPort != 5432 {
+		if c, err := Load(env(m)); err != nil || c.Runtime != rt || !c.CookieSecure || c.PGPort != 5432 || c.OIDCIssuer != "https://api.auth.abc.com" {
 			t.Fatalf("%q: %+v %v", rt, c, err)
 		}
+	}
+}
+
+func TestOIDCIssuerIsRequired(t *testing.T) {
+	m := valid()
+	delete(m, "OIDC_ISSUER")
+	if _, err := Load(env(m)); err == nil || !strings.Contains(err.Error(), "OIDC_ISSUER") {
+		t.Fatalf("expected missing OIDC_ISSUER error, got %v", err)
+	}
+}
+
+func TestOIDCIssuerMustBeAnHTTPOrigin(t *testing.T) {
+	for _, value := range []string{
+		"ftp://api.auth.abc.com",
+		"https://api.auth.abc.com/path",
+		"https://api.auth.abc.com?query=1",
+		"https://api.auth.abc.com#fragment",
+		"https://user@api.auth.abc.com",
+	} {
+		t.Run(value, func(t *testing.T) {
+			m := valid()
+			m["OIDC_ISSUER"] = value
+			if _, err := Load(env(m)); err == nil || !strings.Contains(err.Error(), "OIDC_ISSUER") {
+				t.Fatalf("expected invalid OIDC_ISSUER error, got %v", err)
+			}
+		})
+	}
+}
+
+func TestOIDCIssuerTrimsRootSlash(t *testing.T) {
+	m := valid()
+	m["OIDC_ISSUER"] = "https://api.auth.abc.com/"
+	c, err := Load(env(m))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.OIDCIssuer != "https://api.auth.abc.com" {
+		t.Fatalf("OIDC issuer = %q", c.OIDCIssuer)
 	}
 }
 

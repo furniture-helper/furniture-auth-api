@@ -6,6 +6,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/pem"
 	"fmt"
 	"time"
@@ -18,21 +19,61 @@ import (
 // AccessTokenTTL is the fixed lifetime of issued access tokens.
 const AccessTokenTTL = 15 * time.Minute
 
+// KeyID identifies the signing key published by the JWKS endpoint.
+const KeyID = "key-2026-01"
+
 // Issuer creates ES256-signed JWT access and refresh tokens.
 type Issuer struct {
 	privateKey *ecdsa.PrivateKey
 	publicKey  *ecdsa.PublicKey
 	ttl        time.Duration
+	issuer     string
 	now        func() time.Time
 }
 
-func NewIssuer(privateKey *ecdsa.PrivateKey, ttl time.Duration) *Issuer {
+func NewIssuer(privateKey *ecdsa.PrivateKey, ttl time.Duration, issuer string) *Issuer {
 	return &Issuer{
 		privateKey: privateKey,
 		publicKey:  &privateKey.PublicKey,
 		ttl:        ttl,
+		issuer:     issuer,
 		now:        time.Now,
 	}
+}
+
+// JWK is a JSON Web Key used to publish an ES256 verification key.
+type JWK struct {
+	KeyType   string `json:"kty"`
+	Curve     string `json:"crv"`
+	Algorithm string `json:"alg"`
+	Use       string `json:"use"`
+	KeyID     string `json:"kid"`
+	X         string `json:"x"`
+	Y         string `json:"y"`
+}
+
+// JWKSet is the JSON Web Key Set published by the issuer.
+type JWKSet struct {
+	Keys []JWK `json:"keys"`
+}
+
+// PublicJWKS returns the public P-256 key corresponding to the signing key.
+func (i *Issuer) PublicJWKS() JWKSet {
+	const coordinateSize = 32
+	x := make([]byte, coordinateSize)
+	y := make([]byte, coordinateSize)
+	i.publicKey.X.FillBytes(x)
+	i.publicKey.Y.FillBytes(y)
+
+	return JWKSet{Keys: []JWK{{
+		KeyType:   "EC",
+		Curve:     "P-256",
+		Algorithm: "ES256",
+		Use:       "sig",
+		KeyID:     KeyID,
+		X:         base64.RawURLEncoding.EncodeToString(x),
+		Y:         base64.RawURLEncoding.EncodeToString(y),
+	}}}
 }
 
 // ParsePrivateKey parses a PEM-encoded ECDSA P-256 private key in PKCS#8 or SEC1 format.
@@ -108,13 +149,16 @@ func (i *Issuer) issueToken(user domain.User, audience string, ttl time.Duration
 		Email: user.Email,
 		Role:  user.Role,
 		RegisteredClaims: jwt.RegisteredClaims{
+			Issuer:    i.issuer,
 			Subject:   user.ID,
 			IssuedAt:  jwt.NewNumericDate(now),
 			ExpiresAt: jwt.NewNumericDate(now.Add(ttl)),
 			Audience:  jwt.ClaimStrings{audience},
 		},
 	}
-	s, err := jwt.NewWithClaims(jwt.SigningMethodES256, tokenClaims).SignedString(i.privateKey)
+	signedToken := jwt.NewWithClaims(jwt.SigningMethodES256, tokenClaims)
+	signedToken.Header["kid"] = KeyID
+	s, err := signedToken.SignedString(i.privateKey)
 	if err != nil {
 		return "", err
 	}
@@ -125,7 +169,7 @@ func (i *Issuer) issueToken(user domain.User, audience string, ttl time.Duration
 func (i *Issuer) ParseRefreshToken(s string) (domain.User, time.Time, error) {
 	var tokenClaims claims
 	_, err := jwt.ParseWithClaims(s, &tokenClaims, func(*jwt.Token) (any, error) { return i.publicKey, nil },
-		jwt.WithValidMethods([]string{"ES256"}), jwt.WithAudience("refresh"), jwt.WithExpirationRequired(), jwt.WithTimeFunc(i.now))
+		jwt.WithValidMethods([]string{"ES256"}), jwt.WithIssuer(i.issuer), jwt.WithAudience("refresh"), jwt.WithExpirationRequired(), jwt.WithTimeFunc(i.now))
 	if err != nil {
 		return domain.User{}, time.Time{}, fmt.Errorf("parse refresh token: %w", err)
 	}

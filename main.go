@@ -66,15 +66,18 @@ func run(log *slog.Logger) error {
 	defer pool.Close()
 
 	repository := postgres.New(pool, cfg.PGSchema)
+	tokens := token.NewIssuer(tokenPrivateKey, cfg.RefreshTokenTTL, cfg.OIDCIssuer)
 	svc := service.NewAuthService(
 		google.NewClient(cfg.GoogleClientID, cfg.GoogleClientSecret, cfg.GoogleRedirectURL),
 		repository,
-		token.NewIssuer(tokenPrivateKey, cfg.RefreshTokenTTL),
+		tokens,
 		repository,
 	)
 	h := handler.New(svc, handler.Options{
 		FrontendURL:               cfg.FrontendURL,
 		RedirectURIAllowedOrigins: cfg.RedirectURIAllowedOrigins,
+		OIDCIssuer:                cfg.OIDCIssuer,
+		JWKSet:                    tokens.PublicJWKS(),
 		CookieSecure:              cfg.CookieSecure,
 		RefreshTokenTTL:           int(cfg.RefreshTokenTTL.Seconds()),
 	}, log)
