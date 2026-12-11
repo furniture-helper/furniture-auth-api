@@ -21,7 +21,7 @@ func Run(ctx context.Context, cfg config.Config, h http.Handler, log *slog.Logge
 	case config.RuntimeLocal:
 		return runLocal(ctx, cfg.LocalAddr, h, log)
 	case config.RuntimeLambda:
-		lambda.Start(httpadapter.NewV2(h).ProxyWithContext)
+		lambda.Start(httpadapter.New(h).ProxyWithContext)
 		return nil
 	default:
 		return fmt.Errorf("unsupported runtime %q", cfg.Runtime)

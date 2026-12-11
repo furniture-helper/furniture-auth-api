@@ -23,7 +23,7 @@ import (
 func main() {
 	log := slog.New(slog.NewJSONHandler(os.Stdout, nil))
 	if err := run(log); err != nil {
-		log.Error("startup failed", "error", err)
+		log.Error("application failed", "error", err)
 		os.Exit(1)
 	}
 }

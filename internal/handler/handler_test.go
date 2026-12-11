@@ -48,13 +48,16 @@ func (f *fakeSvc) Logout(_ context.Context, refreshToken string) error {
 }
 
 func newHandler(s *fakeSvc) http.Handler {
+	return newHandlerWithLog(s, slog.New(slog.NewTextHandler(io.Discard, nil)))
+}
+
+func newHandlerWithLog(s *fakeSvc, log *slog.Logger) http.Handler {
 	return New(s, Options{
 		FrontendURL:               "https://app.example/",
 		RedirectURIAllowedOrigins: []string{"https://app.example", "https://other.example"},
 		CookieSecure:              true,
 		RefreshTokenTTL:           3600,
-	},
-		slog.New(slog.NewTextHandler(io.Discard, nil))).Routes()
+	}, log).Routes()
 }
 
 func callback(h http.Handler, target string, cookies ...*http.Cookie) *httptest.ResponseRecorder {
@@ -348,9 +351,24 @@ func TestCallbackRejections(t *testing.T) {
 
 func TestCallbackServiceErrorIsSanitized(t *testing.T) {
 	s := &fakeSvc{err: errors.New("secret detail")}
-	rec := callback(newHandler(s), "/oauth/google/callback?code=c&state=s", &http.Cookie{Name: stateCookie, Value: "s"})
+	var logs strings.Builder
+	log := slog.New(slog.NewTextHandler(&logs, nil))
+	rec := callback(newHandlerWithLog(s, log), "/oauth/google/callback?code=c&state=s", &http.Cookie{Name: stateCookie, Value: "s"})
 	if rec.Code != http.StatusUnauthorized || strings.Contains(rec.Body.String(), "secret") || findCookie(rec, refreshCookie) != nil {
 		t.Fatalf("got %d %q", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(logs.String(), "level=ERROR") || !strings.Contains(logs.String(), "secret detail") {
+		t.Fatalf("internal callback error was not logged: %q", logs.String())
+	}
+}
+
+func TestCallbackUnverifiedIdentityIsNotLogged(t *testing.T) {
+	s := &fakeSvc{err: service.ErrUnverifiedIdentity}
+	var logs strings.Builder
+	log := slog.New(slog.NewTextHandler(&logs, nil))
+	rec := callback(newHandlerWithLog(s, log), "/oauth/google/callback?code=c&state=s", &http.Cookie{Name: stateCookie, Value: "s"})
+	if rec.Code != http.StatusUnauthorized || logs.Len() != 0 {
+		t.Fatalf("code=%d logs=%q", rec.Code, logs.String())
 	}
 }
 

@@ -166,11 +166,15 @@ func (h *Handler) googleCallback(w http.ResponseWriter, r *http.Request) {
 
 	res, err := h.svc.HandleGoogleCallback(ctx, code)
 	if err != nil {
-		h.log.WarnContext(ctx, "google callback failed", "error", err)
+		if errors.Is(err, service.ErrUnverifiedIdentity) {
+			http.Error(w, "authentication failed", http.StatusUnauthorized)
+			return
+		}
 		if ctx.Err() != nil {
 			http.Error(w, "request cancelled", http.StatusServiceUnavailable)
 			return
 		}
+		h.log.ErrorContext(ctx, "google callback failed", "error", err)
 		http.Error(w, "authentication failed", http.StatusUnauthorized)
 		return
 	}
@@ -192,11 +196,11 @@ func (h *Handler) createAccessToken(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}
-		h.log.ErrorContext(r.Context(), "access token exchange failed", "error", err)
 		if r.Context().Err() != nil {
 			http.Error(w, "request cancelled", http.StatusServiceUnavailable)
 			return
 		}
+		h.log.ErrorContext(r.Context(), "access token exchange failed", "error", err)
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
 	}
@@ -232,11 +236,11 @@ func (h *Handler) logout(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}
-		h.log.ErrorContext(r.Context(), "logout failed", "error", err)
 		if r.Context().Err() != nil {
 			http.Error(w, "request cancelled", http.StatusServiceUnavailable)
 			return
 		}
+		h.log.ErrorContext(r.Context(), "logout failed", "error", err)
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
 	}
